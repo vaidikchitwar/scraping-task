@@ -54,13 +54,17 @@ def extract_place_details(page: Page, url: str, extract_email: bool = False) -> 
     """Extracts details from a single place listing."""
     logger.info(f"Extracting details for: {url}")
     try:
-        page.goto(url, wait_until="networkidle", timeout=30000)
+        # Changed from networkidle to domcontentloaded to prevent hanging on Google Maps
+        page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        # Give JS heavy elements time to render
+        page.wait_for_selector("h1.DUwDvf", timeout=10000)
     except PlaywrightTimeoutError:
         logger.warning(f"Timeout while loading {url}, attempting to extract what is available.")
     random_delay(2, 4)
 
     data = {
         "Company Name": None,
+        "Description": None,
         "Phone Number": None,
         "Email": None,
         "Website": None,
@@ -68,6 +72,11 @@ def extract_place_details(page: Page, url: str, extract_email: bool = False) -> 
         "Review Count": None,
         "Category": None,
         "Address": None,
+        "Open Hours": None,
+        "Plus Code": None,
+        "Price Range": None,
+        "Service Options": None,
+        "Top Review Snippet": None,
         "Google Maps URL": url
     }
 
@@ -106,7 +115,10 @@ def extract_place_details(page: Page, url: str, extract_email: bool = False) -> 
 
     # Extract Address
     try:
-        address_element = page.locator("button[data-item-id='address'] div.Io6YTe").first
+        address_element = page.locator("button.CsEnBe[aria-label^='Address:'] div.Io6YTe").first
+        if not address_element.is_visible():
+            address_element = page.locator("button[data-item-id='address'] div.Io6YTe").first
+            
         if address_element.is_visible():
             data["Address"] = address_element.inner_text()
     except Exception:
@@ -114,7 +126,10 @@ def extract_place_details(page: Page, url: str, extract_email: bool = False) -> 
 
     # Extract Phone
     try:
-        phone_element = page.locator("button[data-item-id^='phone:tel:'] div.Io6YTe").first
+        phone_element = page.locator("button.CsEnBe[aria-label^='Phone:'] div.Io6YTe").first
+        if not phone_element.is_visible():
+            phone_element = page.locator("button[data-item-id^='phone:tel:'] div.Io6YTe").first
+            
         if phone_element.is_visible():
             data["Phone Number"] = phone_element.inner_text()
     except Exception:
@@ -122,9 +137,73 @@ def extract_place_details(page: Page, url: str, extract_email: bool = False) -> 
 
     # Extract Website
     try:
-        website_element = page.locator("a[data-item-id='authority']").first
+        website_element = page.locator("a.CsEnBe[aria-label^='Website:']").first
+        if not website_element.is_visible():
+            website_element = page.locator("a[data-item-id='authority']").first
+            
         if website_element.is_visible():
             data["Website"] = website_element.get_attribute("href")
+    except Exception:
+        pass
+
+    # Extract Description
+    try:
+        # The description is often in a specific div next to the title or inside the 'About' section
+        desc_element = page.locator("div.PYvX5q").first
+        if desc_element.is_visible():
+            data["Description"] = desc_element.inner_text()
+    except Exception:
+        pass
+        
+    # Extract Open Hours (Today)
+    try:
+        hours_element = page.locator("div.OqYYle").first
+        if not hours_element.is_visible():
+            hours_element = page.locator("div[aria-label*='Hours']").first
+        if not hours_element.is_visible():
+            hours_element = page.locator("button.CsEnBe[aria-label*='hours']").first
+            
+        if hours_element.is_visible():
+            data["Open Hours"] = hours_element.inner_text().replace('\u202f', ' ').replace('\n', ' ')
+    except Exception:
+        pass
+        
+    # Extract Plus Code
+    try:
+        plus_code_element = page.locator("button.CsEnBe[aria-label^='Plus code:'] div.Io6YTe").first
+        if not plus_code_element.is_visible():
+            plus_code_element = page.locator("button[data-item-id='oloc'] div.Io6YTe").first
+            
+        if plus_code_element.is_visible():
+            data["Plus Code"] = plus_code_element.inner_text()
+    except Exception:
+        pass
+
+    # Extract Price Range
+    try:
+        # Price range usually shares the same row as category or rating, e.g. "$$"
+        price_element = page.locator("span[aria-label*='Price:']").first
+        if price_element.is_visible():
+            data["Price Range"] = price_element.inner_text()
+    except Exception:
+        pass
+        
+    # Extract Service Options
+    try:
+        options_element = page.locator("div.LTp0We").first
+        if not options_element.is_visible():
+            options_element = page.locator("div.LTs0Rc").first
+            
+        if options_element.is_visible():
+            data["Service Options"] = options_element.inner_text().replace('\n', ' • ')
+    except Exception:
+        pass
+        
+    # Extract Top Review Snippet
+    try:
+        review_snippet = page.locator("div.OA1nbd").first
+        if review_snippet.is_visible():
+            data["Top Review Snippet"] = review_snippet.inner_text().replace('\n', ' ')
     except Exception:
         pass
 
@@ -257,7 +336,11 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=not args.visible,
-            args=["--disable-blink-features=AutomationControlled"]
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--disable-gpu",
+                "--no-sandbox"
+            ]
         )
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
