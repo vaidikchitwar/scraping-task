@@ -3,6 +3,7 @@ import logging
 import random
 import re
 import time
+import os
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -317,6 +318,45 @@ def save_data(data: List[Dict], output_file: str, file_format: str):
     except Exception as e:
         logger.error(f"Failed to save data: {e}")
 
+def run_scraper(url: str, max_results: int = 20, extract_email: bool = False, visible: bool = False):
+    """Execution function that can be called from an API or CLI."""
+    browser_ws_endpoint = os.environ.get("BROWSER_WS_ENDPOINT")
+    
+    with sync_playwright() as p:
+        if browser_ws_endpoint:
+            logger.info(f"Connecting to remote browser at {browser_ws_endpoint}...")
+            browser = p.chromium.connect_over_cdp(browser_ws_endpoint)
+        else:
+            logger.info("Launching local browser...")
+            browser = p.chromium.launch(
+                headless=not visible,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--disable-gpu",
+                    "--no-sandbox"
+                ]
+            )
+            
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            viewport={"width": 1920, "height": 1080},
+            locale="en-US"
+        )
+        page = context.new_page()
+        page.route("**/*", lambda route: route.continue_() if route.request.resource_type not in ["image", "media", "font"] else route.abort())
+
+        try:
+            if is_place_url(url):
+                logger.info("Detected Single Place URL")
+                data = extract_place_details(page, url, extract_email=extract_email)
+                return [data]
+            else:
+                logger.info("Detected Search Results URL")
+                return scrape_search_results(page, url, max_results=max_results, extract_email=extract_email)
+        finally:
+            context.close()
+            browser.close()
+
 def main():
     parser = argparse.ArgumentParser(description="Google Maps Scraper")
     parser.add_argument("--url", required=True, help="Google Maps Search or Place URL")
@@ -327,44 +367,12 @@ def main():
     parser.add_argument("--visible", action="store_true", help="Show browser window for debugging")
     args = parser.parse_args()
 
-    # Automatically ensure output has correct extension
     if not args.output.endswith(f".{args.format}"):
         file_name = args.output.split('.')[0] if '.' in args.output else args.output
         args.output = f"{file_name}.{args.format}"
 
-    logger.info("Starting up browser...")
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=not args.visible,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--disable-gpu",
-                "--no-sandbox"
-            ]
-        )
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            viewport={"width": 1920, "height": 1080},
-            locale="en-US"
-        )
-        page = context.new_page()
-
-        # Try to block images to improve performance
-        page.route("**/*", lambda route: route.continue_() if route.request.resource_type not in ["image", "media", "font"] else route.abort())
-
-        try:
-            if is_place_url(args.url):
-                logger.info("Detected Single Place URL")
-                data = extract_place_details(page, args.url, extract_email=args.emails)
-                results = [data]
-            else:
-                logger.info("Detected Search Results URL")
-                results = scrape_search_results(page, args.url, max_results=args.max, extract_email=args.emails)
-                
-            save_data(results, args.output, args.format)
-        finally:
-            context.close()
-            browser.close()
+    results = run_scraper(args.url, max_results=args.max, extract_email=args.emails, visible=args.visible)
+    save_data(results, args.output, args.format)
 
 if __name__ == "__main__":
     main()
